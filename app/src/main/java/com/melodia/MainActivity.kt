@@ -202,21 +202,26 @@ fun App() {
             // really a sentence ("Данил Бум Dr Livesey Walking" -> "Dr Livesey").
             var best: List<Track> = emptyList()
             var bestScore = 0.0
+            var bestWords = 0
             fun consider(q: String, tag: String) {
               val got = Deezer.search(q, 25)
               android.util.Log.i("Melodia", "query " + tag + ": " + q + " -> " + got.size)
               if (got.isEmpty()) return
               val sc = Query.matchScore(q, got.map { it.title to it.artist })
-              if (sc > bestScore) { best = got; bestScore = sc }
+              val words = q.split(" ").count { it.isNotBlank() }
+              // Same score: the longer spelling is the more specific one, so it wins.
+              if (sc > bestScore || (sc == bestScore && words > bestWords)) {
+                best = got; bestScore = sc; bestWords = words
+              }
             }
             for (q in Query.variants(typed)) {
               consider(q, "tried")
-              if (bestScore >= 0.8) break
+              if (bestScore >= 1.0) break
             }
             if (bestScore < 0.6) {
               for (q in Query.looseVariants(typed)) {
                 consider(q, "loose")
-                if (bestScore >= 0.8) break
+                if (bestScore >= 1.0) break
               }
             }
             android.util.Log.i("Melodia", "search score=" + bestScore + " for '" + typed + "'")

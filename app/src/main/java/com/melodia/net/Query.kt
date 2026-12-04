@@ -79,7 +79,7 @@ object Query {
     fun windows(s: String) {
       val w = s.split(" ").filter { it.isNotBlank() }
       if (w.size < 2) return
-      for (n in 3 downTo 2) {
+      for (n in 4 downTo 2) {
         for (i in 0..(w.size - n)) {
           val t = w.subList(i, i + n).joinToString(" ")
           if (t.length >= 4) out.add(t)
@@ -106,9 +106,15 @@ object Query {
       val hit = tokens.count { t ->
         Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(t) + "(?![\\p{L}\\p{N}])").containsMatchIn(blob)
       }
-      // A result whose title actually reads as the query beats one that only shares loose words.
-      val whole = if (phrase.isNotEmpty() && blob.contains(phrase)) 1.0 else 0.0
-      best = maxOf(best, 0.6 * hit.toDouble() / tokens.size + 0.4 * whole)
+      // A title that IS the query beats a title that merely contains it, which beats loose word overlap.
+      val titleOnly = clean(title).lowercase().trim()
+      val whole = when {
+        phrase.isEmpty() -> 0.0
+        titleOnly == phrase -> 1.0
+        blob.contains(phrase) -> 0.8
+        else -> 0.6 * hit.toDouble() / tokens.size
+      }
+      best = maxOf(best, whole)
     }
     return best
   }
