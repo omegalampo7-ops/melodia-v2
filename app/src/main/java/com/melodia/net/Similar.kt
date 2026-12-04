@@ -1,0 +1,110 @@
+package com.melodia.net
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import com.melodia.audio.Decoder
+import com.melodia.dsp.Analyzer
+import com.melodia.dsp.TrackFeatures
+import com.melodia.dsp.cosine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * Similarity from the audio itself: the seed's own preview and each candidate's preview are
+ * decoded on the device and compared on timbre (MFCC), harmony (chroma) and tempo.
+ * Nothing about the phone's files is involved; every byte comes from the catalogue.
+ */
+class Similar(private val ctx: Context) {
+
+  private fun key(t: Track) = t.artist.lowercase().trim() + "|" + t.title.lowercase().trim()
+
+  private fun normTitle(raw: String): String =
+    raw.lowercase()
+      .replace(Regex("\\(.*?\\)|\\[.*?\\]"), " ")
+      .replace(Regex("[^\\p{L}\\p{N} ]"), " ")
+      .replace(Regex("\\s+"), " ")
+      .trim()
+
+  private fun previewFile(t: Track) = File(ctx.cacheDir, "m_" + t.id + ".bin")
+
+  fun analyse(t: Track, maxSeconds: Int = 20): TrackFeatures? {
+    val url = t.preview ?: return null
+    return try {
+      val f = previewFile(t)
+      if (!f.exists() || f.length() < 1024) f.writeBytes(Deezer.bytes(url))
+      val audio = Decoder.decode(ctx, Uri.fromFile(f), maxSeconds = maxSeconds)
+      Analyzer.analyze(audio, "t" + t.id, t.title, maxSeconds = maxSeconds.toDouble())
+    } catch (e: Throwable) {
+      Log.e("Melodia", "analyse failed id=" + t.id + " '" + t.title + "': " + e, e)
+      null
+    }
+  }
+
+  /**
+   * The candidate pool: the seed artist's radio plus the top tracks of its related artists.
+   * Pinned per seed for the session, so the same seed gives the same list every time.
+   */
+  private fun pool(seed: Track): List<Track> {
+    val cacheKey = key(seed)
+    poolCache[cacheKey]?.let { return it }
+    val artistId = Deezer.artistIdOfTrack(seed.id).takeIf { it > 0 } ?: Deezer.artistIdByName(seed.artist)
+    if (artistId <= 0) return emptyList()
+    val raw = ArrayList<Track>()
+    raw += Deezer.radio(artistId, 40)
+    for (rid in Deezer.relatedArtistIds(artistId, 10)) raw += Deezer.artistTop(rid, 6)
+    val seedTitle = normTitle(seed.title)
+    val cleaned = raw
+      .filter { it.preview != null && it.title.isNotBlank() && it.artist.isNotBlank() }
+      .filter { it.id != seed.id }
+      .filter { val n = normTitle(it.title); n.isNotEmpty() && n != seedTitle && !n.contains(seedTitle) }
+      .distinctBy { key(it) }
+      .sortedByDescending { it.rank }
+    Log.i("Melodia", "pool for '" + seed.title + "': artistId=" + artistId + " raw=" + raw.size + " usable=" + cleaned.size)
+    poolCache[cacheKey] = cleaned
+    return cleaned
+  }
+
+  suspend fun find(
+    seed: Track,
+    maxAnalyse: Int = 18,
+    onProgress: (Int, Int) -> Unit = { _, _ -> }
+  ): List<Track> {
+    val q = withContext(Dispatchers.IO) { analyse(seed) } ?: return emptyList()
+    val candidates = withContext(Dispatchers.IO) { pool(seed).take(maxAnalyse) }
+    if (candidates.isEmpty()) return emptyList()
+    onProgress(0, candidates.size)
+    val scored = ArrayList<Pair<Track, Double>>()
+    var done = 0
+    coroutineScope {
+      for (chunk in candidates.chunked(3)) {
+        val got = chunk.map { c -> async(Dispatchers.IO) { c to analyse(c) } }.awaitAll()
+        for ((t, f) in got) {
+          done++
+          onProgress(done, candidates.size)
+          if (f != null) scored.add(t to similarity(q, f))
+        }
+      }
+    }
+    return scored.sortedByDescending { it.second }.map { it.first }.take(8)
+  }
+
+  private fun similarity(a: TrackFeatures, b: TrackFeatures): Double {
+    val timbre = cosine(a.mfccMean, b.mfccMean)
+    val harmony = cosine(a.chroma, b.chroma)
+    val tempo = if (a.bpm > 0 && b.bpm > 0) {
+      var d = Math.abs(a.bpm - b.bpm)
+      if (d > 60) d = Math.abs(120.0 - d)
+      (1.0 - d / 60.0).coerceIn(0.0, 1.0)
+    } else 0.5
+    return 0.55 * timbre + 0.30 * harmony + 0.15 * tempo
+  }
+
+  companion object {
+    private val poolCache = HashMap<String, List<Track>>()
+  }
+}
