@@ -265,10 +265,22 @@ class Similar(private val ctx: Context) {
       }
     }
     if (seed == null) {
+      // Two signals, because one alone fails at one end or the other: word coverage carries
+      // "Ramin Djawadi Light of the Seven" (4 of 4 words present), the consonant skeleton carries
+      // "احمد مكي" against "Ahmed Mekky". They rank the candidates, they do not just filter them,
+      // so a full artist-plus-title match outranks a track that merely repeats one word.
+      val words = Query.clean(query).lowercase().split(" ").filter { it.length > 1 }
       val cand = Deezer.search(query, 25).take(10)
-        .map { t -> Triple(t, maxOf(Skeleton.similarity(qs, Skeleton.of(t.title)), Skeleton.similarity(qs, Skeleton.of(t.artist))), t.rank) }
+        .map { t ->
+          val blob = (t.title + " " + t.artist).lowercase()
+          val cover = if (words.isEmpty()) 0.0 else words.count { blob.contains(it) }.toDouble() / words.size
+          val skel = maxOf(Skeleton.similarity(qs, Skeleton.of(t.title)), Skeleton.similarity(qs, Skeleton.of(t.artist)))
+          Triple(t, maxOf(cover, skel), cover)
+        }
         .filter { it.second >= 0.6 }
-        .sortedWith(compareByDescending<Triple<Track, Double, Int>> { it.third })
+        .sortedWith(compareByDescending<Triple<Track, Double, Double>> { it.third }
+          .thenByDescending { it.second }
+          .thenByDescending { it.first.rank })
       val pick = cand.firstOrNull()
       if (pick == null) {
         Log.i("Melodia", "no match for '" + query + "'")
