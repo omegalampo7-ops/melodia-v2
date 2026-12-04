@@ -65,6 +65,8 @@ object Query {
     return sb.toString()
   }
 
+  fun artistTitle(raw: String): Pair<String, String> = splitArtistTitle(clean(raw))
+
   private fun splitArtistTitle(s: String): Pair<String, String> {
     val parts = s.split(SEP, limit = 2)
     return if (parts.size == 2) parts[0].trim() to parts[1].trim() else "" to s.trim()

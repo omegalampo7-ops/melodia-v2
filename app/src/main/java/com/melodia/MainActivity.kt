@@ -155,6 +155,7 @@ fun App() {
   var error by remember { mutableStateOf<String?>(null) }
   var note by remember { mutableStateOf("") }
   var lastQuery by remember { mutableStateOf("") }
+  var nearFile by remember { mutableStateOf(false) }
   val focus = remember { FocusRequester() }
   val keyboard = LocalSoftwareKeyboardController.current
   // Open straight into the field with the keyboard up, so there is nothing to hunt for.
@@ -181,6 +182,7 @@ fun App() {
       logNet("cached")
       seed = remembered.first
       results = remembered.second
+      nearFile = false
       stage = ""
       busy = false
       return
@@ -214,12 +216,24 @@ fun App() {
       }
       val first = found.getOrNull().orEmpty().firstOrNull()
       if (first == null) {
-        error = "مش لاقي الأغنية دي في الكتالوج. جرّب اسم تاني."
+        // Not in the catalogue by name. Do not dead-end: land on the artist, then on the title.
+        stage = "بدوّر على صاحب الأغنية…"
+        val around = engine.aroundFile(typed)
+        if (around != null) {
+          seed = around.first
+          results = around.second
+          nearFile = true
+          stage = ""
+          busy = false
+          return@launch
+        }
+        error = "مش لاقي أغاني قريبة من ده دلوقتي."
         stage = ""
         busy = false
         return@launch
       }
       seed = first
+      nearFile = false
       stage = "بيحلّل الصوت…"
       val similar = runCatching {
         engine.find(first, queryKey = typed) { done, total ->
@@ -338,7 +352,7 @@ fun App() {
 
       if (results.isNotEmpty()) {
         Spacer(Modifier.height(16.dp))
-        Text("الأقرب الأول", color = Muted, fontSize = 12.sp)
+        Text(if (nearFile) "أغاني قريبة من الملف" else "الأقرب الأول", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
           items(results) { t -> ResultRow(t) }

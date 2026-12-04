@@ -153,6 +153,42 @@ class Similar(private val ctx: Context) {
     return ordered
   }
 
+  /**
+   * When the track itself is not in the catalogue: land on the artist if the artist resolves,
+   * then on the artists that come back for the title. Never a dead end, and never a download:
+   * this is the same metadata the normal path uses.
+   */
+  suspend fun aroundFile(rawName: String): Pair<Track, List<Track>>? = withContext(Dispatchers.IO) {
+    val (artist, title) = Query.artistTitle(rawName)
+    if (artist.isNotBlank()) {
+      val id = Deezer.artistIdByName(artist)
+      if (id > 0) {
+        val pool = (Deezer.radio(id, 40) + Deezer.artistTop(id, 10))
+          .filter { it.title.isNotBlank() && it.artist.isNotBlank() }
+          .distinctBy { it.id }
+        if (pool.isNotEmpty()) {
+          Log.i("Melodia", "fallback artist for '" + rawName + "': id=" + id + " rows=" + pool.size)
+          return@withContext Track(0, title, artist, null, null, null) to pool.take(8)
+        }
+      }
+    }
+    if (title.isNotBlank()) {
+      val hits = Deezer.search(title, 10)
+      val pool = ArrayList<Track>()
+      for (h in hits.take(3)) {
+        val aid = Deezer.artistIdOfTrack(h.id)
+        if (aid > 0) pool += Deezer.radio(aid, 20)
+      }
+      val clean = pool.filter { it.title.isNotBlank() && it.artist.isNotBlank() }.distinctBy { it.id }
+      if (clean.isNotEmpty()) {
+        Log.i("Melodia", "fallback title for '" + rawName + "': hits=" + hits.size + " rows=" + clean.size)
+        return@withContext Track(0, title, hits.firstOrNull()?.artist ?: "", null, null, null) to clean.take(8)
+      }
+    }
+    Log.i("Melodia", "fallback found nothing for '" + rawName + "'")
+    null
+  }
+
   private fun similarity(a: TrackFeatures, b: TrackFeatures): Double {
     val timbre = cosine(a.mfccMean, b.mfccMean)
     val harmony = cosine(a.chroma, b.chroma)
