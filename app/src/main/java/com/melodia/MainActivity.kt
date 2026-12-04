@@ -207,7 +207,7 @@ fun App() {
         results = emptyList()
         rowFacts = emptyMap()
         settled = ""
-        error = "مفيش حاجة بالاسم ده في الكتالوج. جرّب اسم تاني أو الصق لينك."
+        error = "مفيش نتايج للبحث ده. لو معاك لينك الأغنية، الصقه وهنجيب اللي قريب منها."
         stage = ""
         busy = false
         return@launch

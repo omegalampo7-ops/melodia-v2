@@ -253,16 +253,21 @@ class Similar(private val ctx: Context) {
       .map { it to Skeleton.similarity(qs, Skeleton.of(it.name)) }
       .filter { it.second >= 0.55 }
       .sortedWith(compareByDescending<Pair<Deezer.ArtistHit, Double>> { it.second }.thenByDescending { it.first.fans })
-    val best = hits.firstOrNull()
-    if (best != null) {
-      val top = Deezer.artistTop(best.first.id, 10)
-      if (top.isNotEmpty()) {
-        artistName = best.first.name
-        conf = best.second
-        seed = top.first()
-        pool = top + Deezer.radio(best.first.id, 40)
-        Log.i("Melodia", "artist path '" + query + "': " + artistName + " sim=" + conf + " top=" + top.size)
+    // The best name match is not always an artist with a catalogue: an Arabic name can resolve to an
+    // entry that has no tracks at all while the artist he means sits a few places below it. Walk down
+    // the ranked names until one has something to play, and only then fall through to the track path.
+    for (h in hits.take(4)) {
+      val top = Deezer.artistTop(h.first.id, 10)
+      if (top.isEmpty()) {
+        Log.i("Melodia", "artist candidate '" + h.first.name + "' id=" + h.first.id + " has no tracks, next")
+        continue
       }
+      artistName = h.first.name
+      conf = h.second
+      seed = top.first()
+      pool = top + Deezer.radio(h.first.id, 40)
+      Log.i("Melodia", "artist path '" + query + "': " + artistName + " sim=" + conf + " top=" + top.size)
+      break
     }
     if (seed == null) {
       // Two signals, because one alone fails at one end or the other: word coverage carries
@@ -281,20 +286,30 @@ class Similar(private val ctx: Context) {
         .sortedWith(compareByDescending<Triple<Track, Double, Double>> { it.third }
           .thenByDescending { it.second }
           .thenByDescending { it.first.rank })
-      val pick = cand.firstOrNull()
-      if (pick == null) {
-        Log.i("Melodia", "no match for '" + query + "'")
-        return@withContext null
+      // Same rule as the artist path: a track whose artist has no catalogue entry is a dead end, so
+      // walk down the ranked candidates until one comes with something around it.
+      for (pick in cand.take(6)) {
+        val aid = Deezer.artistIdOfTrack(pick.first.id)
+        val top = if (aid > 0) Deezer.artistTop(aid, 10) else emptyList()
+        var around = top + (if (aid > 0) Deezer.radio(aid, 40) else emptyList())
+        if (around.isEmpty()) around = Deezer.albumTracksOf(pick.first.id, 25)
+        if (around.isEmpty()) {
+          Log.i("Melodia", "track candidate '" + pick.first.artist + " - " + pick.first.title + "' has nothing around it, next")
+          continue
+        }
+        artistName = pick.first.artist
+        conf = pick.second
+        seed = pick.first
+        pool = around
+        Log.i("Melodia", "track path '" + query + "': " + artistName + " sim=" + conf + " top=" + top.size + " pool=" + around.size)
+        break
       }
-      val aid = Deezer.artistIdOfTrack(pick.first.id)
-      val top = if (aid > 0) Deezer.artistTop(aid, 10) else emptyList()
-      artistName = pick.first.artist
-      conf = pick.second
-      seed = pick.first
-      pool = top + (if (aid > 0) Deezer.radio(aid, 40) else emptyList())
-      Log.i("Melodia", "track path '" + query + "': " + artistName + " sim=" + conf + " top=" + top.size)
     }
-    val sd = seed ?: return@withContext null
+    val sd = seed
+    if (sd == null) {
+      Log.i("Melodia", "no match for '" + query + "': every candidate was empty")
+      return@withContext null
+    }
     val seen = HashSet<Long>().apply { add(sd.id) }
     val seedFact = Deezer.facts(sd)
     val seedAlbum = 0L

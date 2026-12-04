@@ -97,6 +97,18 @@ object Deezer {
     o.optJSONArray("data")?.optJSONObject(0)?.optJSONObject("artist")?.optLong("id", 0) ?: 0L
   }.getOrDefault(0L)
 
+  /**
+   * The seed's own album. An obscure Arabic artist can come back from the artist endpoints with
+   * nothing at all while its tracks exist on the album, so this is the last thing tried before
+   * the screen is allowed to say there is nothing.
+   */
+  fun albumTracksOf(trackId: Long, limit: Int = 25): List<Track> = runCatching {
+    val albumId = JSONObject(get("https://api.deezer.com/track/" + trackId))
+      .optJSONObject("album")?.optLong("id", 0) ?: 0L
+    if (albumId <= 0) emptyList()
+    else parseTracks(get("https://api.deezer.com/album/" + albumId + "/tracks?limit=" + limit))
+  }.getOrDefault(emptyList())
+
   fun radio(artistId: Long, limit: Int = 40): List<Track> =
     runCatching { parseTracks(get("https://api.deezer.com/artist/$artistId/radio?limit=$limit")) }.getOrDefault(emptyList())
 
