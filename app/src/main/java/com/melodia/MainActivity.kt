@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.melodia.net.Catalog
 import com.melodia.net.Deezer
 import com.melodia.net.Fingerprint
 import com.melodia.net.Query
@@ -174,6 +175,24 @@ fun App() {
 
   fun submit(typed: String) {
     if (typed.isBlank() || busy) return
+    // A pasted link is not a search phrase. Resolve it to artist and title first, through the
+    // platform's public metadata only: no audio is downloaded for any platform.
+    if (Catalog.isLink(typed)) {
+      busy = true; error = null; stage = "بفتح اللينك…"
+      scope.launch {
+        val s = withContext(Dispatchers.IO) { runCatching { Catalog.resolve(typed) }.getOrNull() }
+        busy = false; stage = ""
+        if (s == null) {
+          error = "اللينك ده مش قادر أقراه. جرّب لينك يوتيوب أو ساوندكلاود، أو اكتب اسم الأغنية."
+          return@launch
+        }
+        val q = listOf(s.artist, s.title).filter { it.isNotBlank() }.joinToString(" ")
+        note = if (s.artist.isBlank()) "من اللينك: " + s.title else "من اللينك: " + s.artist + " - " + s.title
+        text = q
+        submit(q)
+      }
+      return
+    }
     lastQuery = typed
     busy = true
     error = null
@@ -250,7 +269,24 @@ fun App() {
         val title = tags.first
         val artist = tags.second
         if (title.isBlank()) {
-          error = "الملف ده مفيهوش اسم أغنية. اكتب الاسم فوق وجرّب."
+          // No usable tag: ask AcoustID what the fingerprint is. Only the fingerprint and its
+          // duration leave the phone, never the audio and never the file name.
+          if (fp == null) {
+            error = "الملف ده مش قادر أقراه. جرّب ملف تاني أو اكتب الاسم فوق."
+            return@launch
+          }
+          stage = "بدوّر على البصمة…"
+          val hit = withContext(Dispatchers.IO) { Fingerprint.lookup(fp.first, fp.second) }
+          stage = ""
+          if (hit == null) {
+            error = if (com.melodia.BuildConfig.ACOUSTID_KEY.isBlank())
+              "الملف مفيهوش اسم أغنية، والتعرف بالبصمة مش مفعّل في النسخة دي. اكتب الاسم فوق وجرّب."
+            else "الملف مفيهوش اسم أغنية، والبصمة مالقيتش حاجة. اكتب الاسم فوق وجرّب."
+            return@launch
+          }
+          note = "من البصمة: " + hit.first + " - " + hit.second
+          text = listOf(hit.first, hit.second).filter { it.isNotBlank() }.joinToString(" ")
+          submit(text)
           return@launch
         }
         note = if (artist.isBlank()) "من الملف: " + title else "من الملف: " + artist + " - " + title
