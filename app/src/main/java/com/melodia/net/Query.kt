@@ -57,7 +57,7 @@ object Query {
       'ا' to "a", 'ب' to "b", 'ت' to "t", 'ث' to "th", 'ج' to "g", 'ح' to "h", 'خ' to "kh",
       'د' to "d", 'ذ' to "z", 'ر' to "r", 'ز' to "z", 'س' to "s", 'ش' to "sh", 'ص' to "s",
       'ض' to "d", 'ط' to "t", 'ظ' to "z", 'ع' to "a", 'غ' to "gh", 'ف' to "f", 'ق' to "q",
-      'ك' to "k", 'ل' to "l", 'م' to "m", 'ن' to "n", 'ه' to "h", 'و' to "w", 'ي' to "y",
+      'ك' to "k", 'ل' to "l", 'م' to "m", 'ن' to "n", 'ه' to "h", 'و' to "o", 'ي' to "i",
       'ء' to "", 'ئ' to "e", 'ؤ' to "o", 'ى' to "a", 'ة' to "a"
     )
     val sb = StringBuilder()
@@ -66,6 +66,52 @@ object Query {
   }
 
   fun artistTitle(raw: String): Pair<String, String> = splitArtistTitle(clean(raw))
+
+
+  /**
+   * Only for names that the normal list could not place: every contiguous run of two or three
+   * words, in the original script and in Latin letters. This is what finds "Dr Livesey" inside
+   * "Данил Бум Dr Livesey Walking". Costs extra queries, so it is only used when the first pass
+   * comes back empty or weak.
+   */
+  fun looseVariants(raw: String): List<String> {
+    val out = LinkedHashSet<String>()
+    fun windows(s: String) {
+      val w = s.split(" ").filter { it.isNotBlank() }
+      if (w.size < 2) return
+      for (n in 3 downTo 2) {
+        for (i in 0..(w.size - n)) {
+          val t = w.subList(i, i + n).joinToString(" ")
+          if (t.length >= 4) out.add(t)
+        }
+      }
+    }
+    val cleaned = clean(raw)
+    windows(cleaned)
+    windows(stripArabic(cleaned))
+    windows(latinFromCyrillic(cleaned))
+    windows(latinFromArabic(cleaned))
+    return out.toList().take(24)
+  }
+
+  /** How much of the query the top results actually contain, 0..1. */
+  fun matchScore(query: String, results: List<Pair<String, String>>): Double {
+    val tokens = clean(query).lowercase().split(" ").filter { it.length > 2 }
+    if (tokens.isEmpty()) return if (results.isNotEmpty()) 0.5 else 0.0
+    val phrase = clean(query).lowercase().replace(Regex("\\s+"), " ").trim()
+    var best = 0.0
+    for ((title, artist) in results.take(3)) {
+      val blob = (title + " " + artist).lowercase()
+      // Whole words only: "бум" must not score against "барабум".
+      val hit = tokens.count { t ->
+        Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(t) + "(?![\\p{L}\\p{N}])").containsMatchIn(blob)
+      }
+      // A result whose title actually reads as the query beats one that only shares loose words.
+      val whole = if (phrase.isNotEmpty() && blob.contains(phrase)) 1.0 else 0.0
+      best = maxOf(best, 0.6 * hit.toDouble() / tokens.size + 0.4 * whole)
+    }
+    return best
+  }
 
   private fun splitArtistTitle(s: String): Pair<String, String> {
     val parts = s.split(SEP, limit = 2)

@@ -197,13 +197,30 @@ fun App() {
           } else {
             // Try every spelling worth trying: cleaned, Arabic-normalised, Cyrillic and Arabic
             // read in Latin letters, artist-only, title-only. First hit wins.
-            var hits: List<Track> = emptyList()
-            for (q in Query.variants(typed)) {
+            // Try the spellings that usually work; keep the best-matching answer rather than
+            // the first non-empty one, then fall back to word windows for names that are
+            // really a sentence ("Данил Бум Dr Livesey Walking" -> "Dr Livesey").
+            var best: List<Track> = emptyList()
+            var bestScore = 0.0
+            fun consider(q: String, tag: String) {
               val got = Deezer.search(q, 25)
-              android.util.Log.i("Melodia", "query tried: " + q + " -> " + got.size)
-              if (got.isNotEmpty()) { hits = got; break }
+              android.util.Log.i("Melodia", "query " + tag + ": " + q + " -> " + got.size)
+              if (got.isEmpty()) return
+              val sc = Query.matchScore(q, got.map { it.title to it.artist })
+              if (sc > bestScore) { best = got; bestScore = sc }
             }
-            hits
+            for (q in Query.variants(typed)) {
+              consider(q, "tried")
+              if (bestScore >= 0.8) break
+            }
+            if (bestScore < 0.6) {
+              for (q in Query.looseVariants(typed)) {
+                consider(q, "loose")
+                if (bestScore >= 0.8) break
+              }
+            }
+            android.util.Log.i("Melodia", "search score=" + bestScore + " for '" + typed + "'")
+            best
           }
         }
       }
