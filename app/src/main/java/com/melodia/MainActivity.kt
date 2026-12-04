@@ -178,7 +178,7 @@ fun App() {
     if (!q.isNullOrBlank()) pendingQuery = q
   }
 
-  fun submit(typed: String) {
+  fun submit(typed: String, retried: Boolean = false) {
     if (typed.isBlank() || busy) return
     // A pasted link is not a search phrase. Resolve it to artist and title first, through the
     // platform's public metadata only: no audio is downloaded for any platform.
@@ -228,12 +228,29 @@ fun App() {
       }
       if (answer == null) {
         logNet("nomatch")
+        busy = false
+        stage = ""
+        // The catalogue could not place the phrase. Ask the free keyless catalogues once, and only
+        // then re-run the same search with the name they give. A search that answered never comes
+        // here, so the rows and their order are exactly what they were.
+        val guessed = if (retried) null else withContext(Dispatchers.IO) {
+          runCatching {
+            com.melodia.net.Recognition.orchestrator().identify(
+              com.melodia.net.Ask(com.melodia.net.Ask.Kind.TEXT, text = typed)
+            )
+          }.getOrNull()
+        }?.hit
+        val again = com.melodia.net.Retry.query(typed, answerFound = false, guessed = guessed)
+        if (again != null) {
+          note = "قربت منه: " + again
+          text = again
+          submit(again, retried = true)
+          return@launch
+        }
         results = emptyList()
         rowFacts = emptyMap()
         settled = ""
         error = "مفيش نتايج للبحث ده. لو معاك لينك الأغنية، الصقه وهنجيب اللي قريب منها."
-        stage = ""
-        busy = false
         return@launch
       }
       seed = answer.seed
