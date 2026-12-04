@@ -67,15 +67,23 @@ object Fingerprint {
     c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
     c.outputStream.use { it.write(body.toByteArray()) }
     val text = c.inputStream.bufferedReader().readText()
+    parseLookup(text)
+  }.getOrNull()
+
+  /**
+   * Picks the best-scoring recording out of an AcoustID lookup response. Split out from the network
+   * call so it can be tested on a captured payload. A score under [minScore] is not a match.
+   */
+  fun parseLookup(text: String, minScore: Double = 0.5): Pair<String, String>? = runCatching {
     val j = org.json.JSONObject(text)
     if (j.optString("status") != "ok") return null
     val results = j.optJSONArray("results") ?: return null
-    var best: JSONObjectPair? = null
+    var best: Pair<String, String>? = null
     var bestScore = 0.0
     for (i in 0 until results.length()) {
       val r = results.optJSONObject(i) ?: continue
       val sc = r.optDouble("score", 0.0)
-      if (sc < 0.5 || sc <= bestScore) continue
+      if (sc < minScore || sc <= bestScore) continue
       val recs = r.optJSONArray("recordings") ?: continue
       for (k in 0 until recs.length()) {
         val rec = recs.optJSONObject(k) ?: continue
@@ -83,11 +91,10 @@ object Fingerprint {
         val artists = rec.optJSONArray("artists")
         val artist = if (artists != null && artists.length() > 0)
           artists.optJSONObject(0)?.optString("name").orEmpty() else ""
-        if (title.isNotBlank()) { best = JSONObjectPair(artist, title); bestScore = sc; break }
+        if (title.isNotBlank()) { best = artist to title; bestScore = sc; break }
       }
     }
-    best?.let { it.first to it.second }
+    best
   }.getOrNull()
 
-  private data class JSONObjectPair(val first: String, val second: String)
 }

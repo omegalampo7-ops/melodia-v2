@@ -140,6 +140,15 @@ object Catalog {
     } finally { c.disconnect() }
   }.getOrNull()
 
+  /** Last path segment of a link as a search phrase: "say-my-name-feat-zyra" -> "say my name feat zyra". */
+  fun slugQuery(raw: String): String? {
+    val path = runCatching { java.net.URI(raw.trim()).path }.getOrNull() ?: return null
+    val last = path.trimEnd('/').substringAfterLast('/')
+    if (last.length < 3) return null
+    val words = last.replace('-', ' ').replace('_', ' ').replace(Regex("\\s{2,}"), " ").trim()
+    return if (words.isBlank()) null else words
+  }
+
   /**
    * Resolves a link to artist and title. Returns null when the platform gives nothing usable.
    * Never downloads audio.
@@ -162,6 +171,9 @@ object Catalog {
         else Song("", slug.replace('-', ' ').trim())
       }
       else -> null
-    }?.let { s -> if (s.title.isBlank()) null else s }
+    }?.let { s -> if (s.title.isNotBlank()) s else null }
+      // SoundCloud and TikTok oEmbed often carry no title at all (TikTok returns only the player
+      // html), so the link's own slug is used as the search phrase instead of giving up.
+      ?: slugQuery(url)?.let { Song("", it) }
   }
 }
