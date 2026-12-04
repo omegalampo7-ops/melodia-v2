@@ -9,8 +9,8 @@ android {
     applicationId = "com.melodia.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 27
-    versionName = "1.7"
+    versionCode = 28
+    versionName = "1.8"
   }
   signingConfigs {
     create("debugConfig") {
@@ -32,18 +32,21 @@ android {
       }
     }
   }
+  defaultConfig {
+    buildConfigField("String", "ACOUSTID_KEY", "\"\"")
+  }
   buildTypes {
     debug { signingConfig = signingConfigs.getByName("debugConfig") }
     release {
       signingConfigs.findByName("release")?.let { signingConfig = it }
-      ndk { abiFilters += listOf("arm64-v8a") }
+      ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
   }
-  buildFeatures { compose = true }
+  buildFeatures { compose = true; buildConfig = true }
   lint { abortOnError = false }
 }
 dependencies {

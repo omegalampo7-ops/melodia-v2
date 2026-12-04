@@ -39,4 +39,47 @@ object Fingerprint {
       }
     }.start()
   }
+
+  /**
+   * Asks AcoustID what the fingerprint is. Sends the fingerprint and its duration, nothing else:
+   * no audio, no file name, no account.
+   */
+  fun lookup(fp: String, duration: Int): Pair<String, String>? = runCatching {
+    val key = com.melodia.BuildConfig.ACOUSTID_KEY
+    if (key.isBlank()) return null
+    val body = "client=" + java.net.URLEncoder.encode(key, "UTF-8") +
+      "&meta=recordings+releasegroups" +
+      "&duration=" + duration +
+      "&fingerprint=" + java.net.URLEncoder.encode(fp, "UTF-8")
+    val c = (java.net.URL("https://api.acoustid.org/v2/lookup").openConnection() as java.net.HttpURLConnection)
+    c.requestMethod = "POST"
+    c.doOutput = true
+    c.connectTimeout = 12000
+    c.readTimeout = 12000
+    c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+    c.outputStream.use { it.write(body.toByteArray()) }
+    val text = c.inputStream.bufferedReader().readText()
+    val j = org.json.JSONObject(text)
+    if (j.optString("status") != "ok") return null
+    val results = j.optJSONArray("results") ?: return null
+    var best: JSONObjectPair? = null
+    var bestScore = 0.0
+    for (i in 0 until results.length()) {
+      val r = results.optJSONObject(i) ?: continue
+      val sc = r.optDouble("score", 0.0)
+      if (sc < 0.5 || sc <= bestScore) continue
+      val recs = r.optJSONArray("recordings") ?: continue
+      for (k in 0 until recs.length()) {
+        val rec = recs.optJSONObject(k) ?: continue
+        val title = rec.optString("title")
+        val artists = rec.optJSONArray("artists")
+        val artist = if (artists != null && artists.length() > 0)
+          artists.optJSONObject(0)?.optString("name").orEmpty() else ""
+        if (title.isNotBlank()) { best = JSONObjectPair(artist, title); bestScore = sc; break }
+      }
+    }
+    best?.let { it.first to it.second }
+  }.getOrNull()
+
+  private data class JSONObjectPair(val first: String, val second: String)
 }
