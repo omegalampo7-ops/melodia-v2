@@ -258,14 +258,15 @@ class Similar(private val ctx: Context) {
     // the ranked names until one has something to play, and only then fall through to the track path.
     for (h in hits.take(4)) {
       val top = Deezer.artistTop(h.first.id, 10)
-      if (top.isEmpty()) {
-        Log.i("Melodia", "artist candidate '" + h.first.name + "' id=" + h.first.id + " has no tracks, next")
+      val around = top + Deezer.radio(h.first.id, 40)
+      if (top.isEmpty() || around.size < 3) {
+        Log.i("Melodia", "artist candidate '" + h.first.name + "' id=" + h.first.id + " has nothing to show (top=" + top.size + " pool=" + around.size + "), next")
         continue
       }
       artistName = h.first.name
       conf = h.second
       seed = top.first()
-      pool = top + Deezer.radio(h.first.id, 40)
+      pool = around
       Log.i("Melodia", "artist path '" + query + "': " + artistName + " sim=" + conf + " top=" + top.size)
       break
     }
@@ -288,13 +289,14 @@ class Similar(private val ctx: Context) {
           .thenByDescending { it.first.rank })
       // Same rule as the artist path: a track whose artist has no catalogue entry is a dead end, so
       // walk down the ranked candidates until one comes with something around it.
-      for (pick in cand.take(6)) {
+      for (pick in cand.take(8)) {
         val aid = Deezer.artistIdOfTrack(pick.first.id)
+        // A track whose artist has no top tracks at all is usually a name squatter or a spam upload
+        // with a real title glued on: its radio is its own junk. Skip it and let a real artist answer.
         val top = if (aid > 0) Deezer.artistTop(aid, 10) else emptyList()
-        var around = top + (if (aid > 0) Deezer.radio(aid, 40) else emptyList())
-        if (around.isEmpty()) around = Deezer.albumTracksOf(pick.first.id, 25)
-        if (around.isEmpty()) {
-          Log.i("Melodia", "track candidate '" + pick.first.artist + " - " + pick.first.title + "' has nothing around it, next")
+        val around = top + (if (aid > 0) Deezer.radio(aid, 40) else emptyList())
+        if (top.isEmpty() || around.size < 3) {
+          Log.i("Melodia", "track candidate '" + pick.first.artist + " - " + pick.first.title + "' has nothing around it (top=" + top.size + " pool=" + around.size + "), next")
           continue
         }
         artistName = pick.first.artist
