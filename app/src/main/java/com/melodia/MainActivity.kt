@@ -181,7 +181,6 @@ fun App() {
       logNet("cached")
       seed = remembered.first
       results = remembered.second
-      Player.toggle(remembered.first.preview)
       stage = ""
       busy = false
       return
@@ -221,7 +220,6 @@ fun App() {
         return@launch
       }
       seed = first
-      Player.toggle(first.preview)
       stage = "بيحلّل الصوت…"
       val similar = runCatching {
         engine.find(first, queryKey = typed) { done, total ->

@@ -129,26 +129,24 @@ class Similar(private val ctx: Context) {
         return savedList
       }
     }
-    val q = withContext(Dispatchers.IO) { analyse(seed) } ?: return emptyList()
-    val candidates = withContext(Dispatchers.IO) { pool(seed).take(maxAnalyse) }
+    // Metadata only: a search never downloads audio. The list is built from the catalogue's own
+    // relationships (artist radio, related artists, artist tops) and the fields that come with them.
+    val candidates = withContext(Dispatchers.IO) { pool(seed) }
     if (candidates.isEmpty()) return emptyList()
-    onProgress(0, candidates.size)
-    val scored = ArrayList<Pair<Track, Double>>()
-    var done = 0
-    coroutineScope {
-      for (chunk in candidates.chunked(3)) {
-        val got = chunk.map { c -> async(Dispatchers.IO) { c to analyse(c) } }.awaitAll()
-        for ((t, f) in got) {
-          done++
-          onProgress(done, candidates.size)
-          if (f != null) scored.add(t to similarity(q, f))
-        }
-      }
+    onProgress(candidates.size, candidates.size)
+    val seedArtist = seed.artist.lowercase().trim()
+    val scored = candidates.mapIndexed { idx, t ->
+      val sameArtist = if (t.artist.lowercase().trim() == seedArtist) 1.0 else 0.0
+      // Earlier in the radio/related ordering means closer to the seed in the catalogue's own terms.
+      val position = 1.0 - (idx.toDouble() / candidates.size.coerceAtLeast(1).toDouble())
+      val popularity = (t.rank / 1_000_000.0).coerceIn(0.0, 1.0)
+      Triple(t, 0.55 * position + 0.30 * sameArtist + 0.15 * popularity, idx)
     }
     val ordered = scored
-      .sortedWith(compareByDescending<Pair<Track, Double>> { it.second }.thenBy { it.first.id })
+      .sortedWith(compareByDescending<Triple<Track, Double, Int>> { it.second }.thenBy { it.first.id })
       .map { it.first }
       .take(8)
+    Log.i("Melodia", "metadata list for '" + seed.title + "': pool=" + candidates.size + " rows=" + ordered.size)
     if (queryKey.isNotBlank() && ordered.isNotEmpty()) {
       withContext(Dispatchers.IO) { saveAnswer(queryKey, seed, ordered) }
     }
