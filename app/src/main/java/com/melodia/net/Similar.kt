@@ -266,7 +266,8 @@ class Similar(private val ctx: Context) {
       artistName = h.first.name
       conf = h.second
       seed = top.first()
-      pool = around
+      // His own albums before the radio, so the third and fourth rows are his songs and not strangers.
+      pool = top + Deezer.artistAlbumTracks(h.first.id, 3, 25) + around
       Log.i("Melodia", "artist path '" + query + "': " + artistName + " sim=" + conf + " top=" + top.size)
       break
     }
@@ -302,7 +303,7 @@ class Similar(private val ctx: Context) {
         artistName = pick.first.artist
         conf = pick.second
         seed = pick.first
-        pool = around
+        pool = top + Deezer.artistAlbumTracks(aid, 3, 25) + around
         Log.i("Melodia", "track path '" + query + "': " + artistName + " sim=" + conf + " top=" + top.size + " pool=" + around.size)
         break
       }

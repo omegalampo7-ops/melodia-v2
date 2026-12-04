@@ -109,6 +109,23 @@ object Deezer {
     else parseTracks(get("https://api.deezer.com/album/" + albumId + "/tracks?limit=" + limit))
   }.getOrDefault(emptyList())
 
+  /**
+   * More of the artist's own tracks, from the albums. The top list is short for most Arabic
+   * artists (two or three songs), and the radio that fills the rest of a list belongs to other
+   * artists, so without this the third and fourth rows are always strangers.
+   */
+  fun artistAlbumTracks(artistId: Long, maxAlbums: Int = 3, perAlbum: Int = 25): List<Track> = runCatching {
+    val arr = JSONObject(get("https://api.deezer.com/artist/" + artistId + "/albums?limit=" + maxAlbums))
+      .optJSONArray("data") ?: return emptyList()
+    val out = ArrayList<Track>()
+    for (i in 0 until arr.length()) {
+      val albumId = arr.optJSONObject(i)?.optLong("id", 0) ?: 0L
+      if (albumId <= 0) continue
+      out += parseTracks(get("https://api.deezer.com/album/" + albumId + "/tracks?limit=" + perAlbum))
+    }
+    out.distinctBy { it.id }
+  }.getOrDefault(emptyList())
+
   fun radio(artistId: Long, limit: Int = 40): List<Track> =
     runCatching { parseTracks(get("https://api.deezer.com/artist/$artistId/radio?limit=$limit")) }.getOrDefault(emptyList())
 

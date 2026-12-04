@@ -64,3 +64,12 @@ release note or in a message. Only the fingerprints above are public.
 3. Export `RELEASE_KEYSTORE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS=melodia`.
 4. Build, then run `apksigner verify --print-certs` and compare the SHA-256 with
    the table above before publishing anything.
+
+## Verified
+
+2026-12-04: two builds in a row, each from a wiped build directory, each
+decoding the keystore out of the vault at build time and deleting it in the
+same command. Both verify with certificate SHA-256
+`4B:38:4A:72:...:D0`. The APK hashes differ between the two runs
+(`cf73bb8f...`, `3d48b211...`) because signing embeds a timestamp; the
+certificate is the part that must stay fixed, and it did.
