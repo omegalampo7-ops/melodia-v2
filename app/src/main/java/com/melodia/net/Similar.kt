@@ -325,7 +325,14 @@ class Similar(private val ctx: Context) {
       if (rows.size >= 8) break
     }
     if (rows.isEmpty()) return@withContext null
-    val ordered = rows.sortedWith(compareByDescending<Row> { it.percent ?: -1 })
+    // A row with no percentage is a row nothing real links to the seed: never shown.
+    // Below 25% a row is the same genre and nothing else, which reads as filler, so it goes too,
+    // but only while four rows survive the cut. Fewer than four reads as a broken screen even when
+    // every row is right, so in that case the best four are kept instead of the floor.
+    val scored = rows.sortedWith(compareByDescending<Row> { it.percent ?: -1 })
+    val numbered = scored.filter { it.percent != null }
+    val floored = numbered.filter { (it.percent ?: 0) >= 25 }
+    val ordered = if (floored.size >= 4) floored else numbered.take(4)
     val ans = Answer(artistName, conf, sd, ordered)
     saveAnswer2(query, ans)
     ans
