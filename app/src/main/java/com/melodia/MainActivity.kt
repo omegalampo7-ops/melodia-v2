@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.melodia.net.Deezer
+import com.melodia.net.Fingerprint
 import com.melodia.net.Query
 import com.melodia.net.Similar
 import com.melodia.net.Track
@@ -138,6 +139,7 @@ fun readTags(ctx: android.content.Context, uri: android.net.Uri): Pair<String, S
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    Fingerprint.probe(this)
     setContent { App() }
   }
 }
@@ -277,6 +279,8 @@ fun App() {
       note = ""
       scope.launch {
         val tags = withContext(Dispatchers.IO) { readTags(ctx, uri) }
+        val fp = withContext(Dispatchers.IO) { Fingerprint.of(ctx, uri) }
+        android.util.Log.i("Melodia", "fp file len=" + (fp?.first?.length ?: -1) + " dur=" + (fp?.second ?: -1))
         val title = tags.first
         val artist = tags.second
         if (title.isBlank()) {

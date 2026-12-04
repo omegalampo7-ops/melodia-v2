@@ -47,6 +47,8 @@ android {
   lint { abortOnError = false }
 }
 dependencies {
+  // Prebuilt Chromaprint + FFmpeg for Android (arm64 included). No NDK needed.
+  implementation("com.github.QuickLyric:fpcalc-android:1.0.2b")
   implementation("io.coil-kt:coil-compose:2.7.0")
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)
