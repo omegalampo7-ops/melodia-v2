@@ -203,4 +203,102 @@ class Similar(private val ctx: Context) {
   companion object {
     private val poolCache = HashMap<String, List<Track>>()
   }
+
+  data class Row(val track: Track, val percent: Int?, val reason: String)
+  data class Answer(val artist: String, val confidence: Double, val seed: Track, val rows: List<Row>)
+
+  private fun answerFile(q: String): File =
+    File(ctx.cacheDir, "ans2_" + q.lowercase().replace(Regex("[^a-z0-9]+"), "_").take(60) + ".json")
+
+  fun cached(q: String): Answer? = runCatching {
+    val f = answerFile(q)
+    if (!f.exists()) return null
+    val o = JSONObject(f.readText())
+    val seed = track(o.getJSONObject("seed"))
+    val arr = o.getJSONArray("rows")
+    val rows = (0 until arr.length()).map {
+      val r = arr.getJSONObject(it)
+      Row(track(r.getJSONObject("t")), if (r.isNull("p")) null else r.optInt("p"), r.optString("why"))
+    }
+    Answer(o.optString("artist"), o.optDouble("conf", 0.0), seed, rows)
+  }.getOrNull()
+
+  private fun saveAnswer2(q: String, a: Answer) {
+    runCatching {
+      val arr = JSONArray()
+      for (r in a.rows) {
+        arr.put(JSONObject().put("t", json(r.track))
+          .put("p", r.percent ?: JSONObject.NULL).put("why", r.reason))
+      }
+      answerFile(q).writeText(
+        JSONObject().put("artist", a.artist).put("conf", a.confidence)
+          .put("seed", json(a.seed)).put("rows", arr).toString()
+      )
+    }
+  }
+
+  /**
+   * Artist first, then a track whose name really matches, then nothing.
+   * Deezer files Arabic artists under Latin names, so names are compared by consonant skeleton.
+   */
+  suspend fun resolve(query: String): Answer? = withContext(Dispatchers.IO) {
+    val qs = Skeleton.of(query)
+    if (qs.isEmpty()) return@withContext null
+    var artistName = ""
+    var conf = 0.0
+    var seed: Track? = null
+    var pool: List<Track> = emptyList()
+
+    val hits = Deezer.searchArtist(query, 10)
+      .map { it to Skeleton.similarity(qs, Skeleton.of(it.name)) }
+      .filter { it.second >= 0.55 }
+      .sortedWith(compareByDescending<Pair<Deezer.ArtistHit, Double>> { it.second }.thenByDescending { it.first.fans })
+    val best = hits.firstOrNull()
+    if (best != null) {
+      val top = Deezer.artistTop(best.first.id, 10)
+      if (top.isNotEmpty()) {
+        artistName = best.first.name
+        conf = best.second
+        seed = top.first()
+        pool = top + Deezer.radio(best.first.id, 40)
+        Log.i("Melodia", "artist path '" + query + "': " + artistName + " sim=" + conf + " top=" + top.size)
+      }
+    }
+    if (seed == null) {
+      val cand = Deezer.search(query, 25).take(10)
+        .map { t -> Triple(t, maxOf(Skeleton.similarity(qs, Skeleton.of(t.title)), Skeleton.similarity(qs, Skeleton.of(t.artist))), t.rank) }
+        .filter { it.second >= 0.6 }
+        .sortedWith(compareByDescending<Triple<Track, Double, Int>> { it.third })
+      val pick = cand.firstOrNull()
+      if (pick == null) {
+        Log.i("Melodia", "no match for '" + query + "'")
+        return@withContext null
+      }
+      val aid = Deezer.artistIdOfTrack(pick.first.id)
+      val top = if (aid > 0) Deezer.artistTop(aid, 10) else emptyList()
+      artistName = pick.first.artist
+      conf = pick.second
+      seed = pick.first
+      pool = top + (if (aid > 0) Deezer.radio(aid, 40) else emptyList())
+      Log.i("Melodia", "track path '" + query + "': " + artistName + " sim=" + conf + " top=" + top.size)
+    }
+    val sd = seed ?: return@withContext null
+    val seen = HashSet<Long>().apply { add(sd.id) }
+    val seedFact = Deezer.facts(sd)
+    val seedAlbum = 0L
+    val rows = ArrayList<Row>()
+    for (t in pool) {
+      if (t.id == sd.id || !seen.add(t.id)) continue
+      if (t.title.isBlank() || t.artist.isBlank()) continue
+      val f = Deezer.facts(t)
+      val p = Percent.of(Deezer.artistIdOfTrack(sd.id), seedAlbum, seedFact, Deezer.artistIdOfTrack(t.id), 0L, f)
+      rows.add(Row(t, p.percent, p.reason))
+      if (rows.size >= 8) break
+    }
+    if (rows.isEmpty()) return@withContext null
+    val ordered = rows.sortedWith(compareByDescending<Row> { it.percent ?: -1 })
+    val ans = Answer(artistName, conf, sd, ordered)
+    saveAnswer2(query, ans)
+    ans
+  }
 }

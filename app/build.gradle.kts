@@ -9,8 +9,8 @@ android {
     applicationId = "com.melodia.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 28
-    versionName = "1.8"
+    versionCode = 30
+    versionName = "2.0"
   }
   signingConfigs {
     create("debugConfig") {
@@ -50,8 +50,6 @@ android {
   lint { abortOnError = false }
 }
 dependencies {
-  // Prebuilt Chromaprint + FFmpeg for Android (arm64 included). No NDK needed.
-  implementation("com.github.QuickLyric:fpcalc-android:1.0.2b")
   implementation("io.coil-kt:coil-compose:2.7.0")
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)

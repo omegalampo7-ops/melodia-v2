@@ -125,4 +125,29 @@ object Deezer {
 
   fun looksLikeLink(text: String): Boolean =
     text.startsWith("http") || text.contains("youtu.be/") || text.contains("open.spotify.com/")
+
+  data class ArtistHit(val id: Long, val name: String, val fans: Int)
+
+  fun searchArtist(query: String, limit: Int = 10): List<ArtistHit> = runCatching {
+    val o = JSONObject(get("https://api.deezer.com/search/artist?q=" + enc(query) + "&limit=" + limit))
+    val arr = o.optJSONArray("data") ?: return emptyList()
+    (0 until arr.length()).mapNotNull { i ->
+      val a = arr.optJSONObject(i) ?: return@mapNotNull null
+      ArtistHit(a.optLong("id", 0), a.optString("name"), a.optInt("nb_fan", 0))
+    }
+  }.getOrDefault(emptyList())
+
+  /** bpm, release year and genres as the catalogue returns them; zero or empty when it does not. */
+  fun facts(t: Track): Percent.Fact = runCatching {
+    val o = JSONObject(get("https://api.deezer.com/track/" + t.id))
+    val bpm = o.optInt("bpm", 0)
+    val year = o.optString("release_date", "").take(4).toIntOrNull() ?: 0
+    val albumId = o.optJSONObject("album")?.optLong("id", 0) ?: 0L
+    val genres = if (albumId > 0) runCatching {
+      val g = JSONObject(get("https://api.deezer.com/album/" + albumId)).optJSONObject("genres")
+        ?.optJSONArray("data") ?: return@runCatching emptyList<String>()
+      (0 until g.length()).mapNotNull { g.optJSONObject(it)?.optString("name") }
+    }.getOrDefault(emptyList()) else emptyList()
+    Percent.Fact(bpm, year, genres)
+  }.getOrDefault(Percent.Fact(0, 0, emptyList()))
 }

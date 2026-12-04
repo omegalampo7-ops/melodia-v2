@@ -17,10 +17,10 @@ object Fingerprint {
   }.getOrNull()
 
   fun ofFile(f: java.io.File): Pair<String, Int>? = runCatching {
-    val out = com.geecko.fpcalc.FpCalc.fpCalc(arrayOf("-json", f.absolutePath))
-    val j = org.json.JSONObject(out)
-    val fp = j.optString("fingerprint")
-    if (fp.isBlank()) null else fp to j.optInt("duration")
+    val audio = Pcm.decode(f) ?: return null
+    if (audio.samples.isEmpty()) return null
+    val fp = NativeChromaprint.fingerprintPcm(audio.samples, audio.sampleRate, audio.channels) ?: return null
+    fp to audio.seconds
   }.getOrNull()
 
   /** Test hook: if a probe file was pushed to the device, fingerprint it and log the result. */
@@ -33,9 +33,17 @@ object Fingerprint {
     if (candidates.isEmpty()) return
     Thread {
       for (f in candidates) {
-        val r = ofFile(f)
+        // Copy into app-private storage first: a native library reading /sdcard directly
+        // hits scoped storage, and fpcalc reports that badly.
+        val tmp = java.io.File(ctx.cacheDir, "probe-" + f.name)
+        val copied = runCatching {
+          f.inputStream().use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
+          tmp.length()
+        }.getOrDefault(-1L)
+        android.util.Log.i("Melodia", "fp probe " + f.name + " copied=" + copied + " src=" + f.length())
+        val r = if (copied > 0) ofFile(tmp) else null
         android.util.Log.i("Melodia", "fp probe " + f.name + " len=" + (r?.first?.length ?: -1) +
-          " dur=" + (r?.second ?: -1) + " head=" + (r?.first?.take(24) ?: "-"))
+          " dur=" + (r?.second ?: -1) + " head=" + (r?.first?.take(16) ?: "-"))
       }
     }.start()
   }

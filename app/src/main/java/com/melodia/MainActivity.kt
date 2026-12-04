@@ -139,7 +139,8 @@ fun readTags(ctx: android.content.Context, uri: android.net.Uri): Pair<String, S
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    Fingerprint.probe(this)
+    // Probe runs only when asked for explicitly, so a fingerprint failure can never take the app down.
+    if (intent?.getBooleanExtra("fp_probe", false) == true) Fingerprint.probe(this)
     setContent { App() }
   }
 }
@@ -158,11 +159,17 @@ fun App() {
   var note by remember { mutableStateOf("") }
   var lastQuery by remember { mutableStateOf("") }
   var nearFile by remember { mutableStateOf(false) }
+  var settled by remember { mutableStateOf("") }
+  var settledSure by remember { mutableStateOf(true) }
+  var rowFacts by remember { mutableStateOf<Map<Long, Pair<Int?, String>>>(emptyMap()) }
+  var pendingQuery by remember { mutableStateOf<String?>(null) }
   val focus = remember { FocusRequester() }
   val keyboard = LocalSoftwareKeyboardController.current
   // Open straight into the field with the keyboard up, so there is nothing to hunt for.
   LaunchedEffect(Unit) {
     runCatching { focus.requestFocus(); keyboard?.show() }
+    val q = (ctx as? android.app.Activity)?.intent?.getStringExtra("q")
+    if (!q.isNullOrBlank()) pendingQuery = q
   }
 
   fun submit(typed: String) {
@@ -192,84 +199,43 @@ fun App() {
     // The old list stays on screen while the new one is being built: a dropped connection
     // must never leave him looking at an empty screen.
     scope.launch {
-      val found = withContext(Dispatchers.IO) {
-        runCatching {
-          if (Deezer.looksLikeLink(typed)) {
-            Deezer.search(Deezer.titleFromLink(typed) ?: typed, 25)
-          } else {
-            // Try every spelling worth trying: cleaned, Arabic-normalised, Cyrillic and Arabic
-            // read in Latin letters, artist-only, title-only. First hit wins.
-            // Try the spellings that usually work; keep the best-matching answer rather than
-            // the first non-empty one, then fall back to word windows for names that are
-            // really a sentence ("Данил Бум Dr Livesey Walking" -> "Dr Livesey").
-            var best: List<Track> = emptyList()
-            var bestScore = 0.0
-            var bestWords = 0
-            fun consider(q: String, tag: String) {
-              val got = Deezer.search(q, 25)
-              android.util.Log.i("Melodia", "query " + tag + ": " + q + " -> " + got.size)
-              if (got.isEmpty()) return
-              val sc = Query.matchScore(q, got.map { it.title to it.artist })
-              val words = q.split(" ").count { it.isNotBlank() }
-              // Same score: the longer spelling is the more specific one, so it wins.
-              if (sc > bestScore || (sc == bestScore && words > bestWords)) {
-                best = got; bestScore = sc; bestWords = words
-              }
-            }
-            for (q in Query.variants(typed)) {
-              consider(q, "tried")
-              if (bestScore >= 1.0) break
-            }
-            if (bestScore < 0.6) {
-              for (q in Query.looseVariants(typed)) {
-                consider(q, "loose")
-                if (bestScore >= 1.0) break
-              }
-            }
-            android.util.Log.i("Melodia", "search score=" + bestScore + " for '" + typed + "'")
-            best
-          }
-        }
+      val answer = withContext(Dispatchers.IO) {
+        runCatching { engine.resolve(typed) }.getOrNull()
       }
-      if (found.isFailure) {
-        logNet("failed")
-        error = "النت مقطوع. اتأكد من الاتصال وجرّب تاني."
+      if (answer == null) {
+        logNet("nomatch")
+        results = emptyList()
+        rowFacts = emptyMap()
+        settled = ""
+        error = "مفيش حاجة بالاسم ده في الكتالوج. جرّب اسم تاني أو الصق لينك."
         stage = ""
         busy = false
         return@launch
       }
-      val first = found.getOrNull().orEmpty().firstOrNull()
-      if (first == null) {
-        // Not in the catalogue by name. Do not dead-end: land on the artist, then on the title.
-        stage = "بدوّر على صاحب الأغنية…"
-        val around = engine.aroundFile(typed)
-        if (around != null) {
-          seed = around.first
-          results = around.second
-          nearFile = true
-          stage = ""
-          busy = false
-          return@launch
-        }
-        error = "مش لاقي أغاني قريبة من ده دلوقتي."
-        stage = ""
-        busy = false
-        return@launch
+      seed = answer.seed
+      results = answer.rows.map { it.track }
+      rowFacts = answer.rows.associate { it.track.id to (it.percent to it.reason) }
+      settled = answer.artist
+      settledSure = answer.confidence >= 0.7
+      android.util.Log.i("Melodia", "answer q='" + typed + "' artist=" + answer.artist +
+        " conf=" + answer.confidence + " rows=" + answer.rows.size)
+      for (r in answer.rows) {
+        android.util.Log.i("Melodia", "row " + (r.percent ?: "-") + "% | " + r.track.artist + " - " +
+          r.track.title + " | " + r.reason)
       }
-      seed = first
       nearFile = false
-      stage = "بيحلّل الصوت…"
-      val similar = runCatching {
-        engine.find(first, queryKey = typed) { done, total ->
-          scope.launch { stage = if (total > 0) "بيحلّل " + done + " من " + total else "بيحلّل الصوت…" }
-        }
-      }.getOrDefault(emptyList())
-      results = similar
       logNet("search")
-      if (similar.isEmpty()) error = "لقيتها، بس مفيش نتايج اتقارنت. جرّب تاني بعد شوية."
+      error = null
       stage = ""
       busy = false
+      return@launch
     }
+  }
+
+  // Harness hook: "am start --es q <text>" runs one search and logs its answer.
+  LaunchedEffect(pendingQuery) {
+    val q = pendingQuery
+    if (!q.isNullOrBlank()) { text = q; pendingQuery = null; submit(q) }
   }
 
   val picker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -335,6 +301,14 @@ fun App() {
         Text(if (busy) "شغّال…" else "دوّر", color = if (busy) Muted else Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
       }
 
+      if (settled.isNotBlank() && results.isNotEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+          if (settledSure) "المطرب: " + settled else "المطرب: " + settled + " (مش متأكد)",
+          color = if (settledSure) Muted else Accent, fontSize = 12.sp
+        )
+      }
+
       Spacer(Modifier.height(10.dp))
       Box(
         Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(12.dp)).background(Soft)
@@ -381,7 +355,7 @@ fun App() {
         Text(if (nearFile) "أغاني قريبة من الملف" else "الأقرب الأول", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(8.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
-          items(results) { t -> ResultRow(t) }
+          items(results) { t -> ResultRow(t, rowFacts[t.id]) }
           item { Spacer(Modifier.height(20.dp)) }
         }
       } else if (seed == null) {
@@ -443,7 +417,7 @@ fun SeedCard(t: Track) {
 }
 
 @Composable
-fun ResultRow(t: Track) {
+fun ResultRow(t: Track, fact: Pair<Int?, String>? = null) {
   Row(
     Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg).padding(10.dp),
     verticalAlignment = Alignment.CenterVertically
@@ -454,6 +428,15 @@ fun ResultRow(t: Track) {
       Text(t.title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
       Spacer(Modifier.height(2.dp))
       Text(t.artist, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      val p = fact?.first
+      val why = fact?.second.orEmpty()
+      if (p != null) {
+        Spacer(Modifier.height(2.dp))
+        Text(p.toString() + "% · " + why, color = Accent, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      } else if (why.isNotBlank()) {
+        Spacer(Modifier.height(2.dp))
+        Text(why, color = Muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      }
     }
     Spacer(Modifier.width(8.dp))
     if (t.link != null) {
