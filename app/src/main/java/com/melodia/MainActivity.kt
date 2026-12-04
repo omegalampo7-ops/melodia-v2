@@ -37,8 +37,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -150,16 +153,31 @@ fun App() {
   var results by remember { mutableStateOf<List<Track>>(emptyList()) }
   var error by remember { mutableStateOf<String?>(null) }
   var note by remember { mutableStateOf("") }
+  var lastQuery by remember { mutableStateOf("") }
+  val focus = remember { FocusRequester() }
+  val keyboard = LocalSoftwareKeyboardController.current
+  // Open straight into the field with the keyboard up, so there is nothing to hunt for.
+  LaunchedEffect(Unit) {
+    runCatching { focus.requestFocus(); keyboard?.show() }
+  }
 
   fun submit(typed: String) {
     if (typed.isBlank() || busy) return
+    lastQuery = typed
     busy = true
     error = null
     stage = "بيدوّر في الكتالوج…"
     val engine = Similar(ctx)
     // Same query, same answer. Pinned seed, pinned list, identical order, across restarts.
+    val uid = android.os.Process.myUid()
+    val rxBefore = android.net.TrafficStats.getUidRxBytes(uid)
+    fun logNet(tag: String) {
+      val rx = android.net.TrafficStats.getUidRxBytes(uid)
+      android.util.Log.i("Melodia", "net " + tag + " rx=" + (rx - rxBefore) + " bytes query=" + typed)
+    }
     val remembered = engine.cachedAnswer(typed)
     if (remembered != null) {
+      logNet("cached")
       seed = remembered.first
       results = remembered.second
       Player.toggle(remembered.first.preview)
@@ -167,8 +185,8 @@ fun App() {
       busy = false
       return
     }
-    results = emptyList()
-    seed = null
+    // The old list stays on screen while the new one is being built: a dropped connection
+    // must never leave him looking at an empty screen.
     scope.launch {
       val found = withContext(Dispatchers.IO) {
         runCatching {
@@ -177,6 +195,7 @@ fun App() {
         }
       }
       if (found.isFailure) {
+        logNet("failed")
         error = "النت مقطوع. اتأكد من الاتصال وجرّب تاني."
         stage = ""
         busy = false
@@ -198,6 +217,7 @@ fun App() {
         }
       }.getOrDefault(emptyList())
       results = similar
+      logNet("search")
       if (similar.isEmpty()) error = "لقيتها، بس مفيش نتايج اتقارنت. جرّب تاني بعد شوية."
       stage = ""
       busy = false
@@ -250,7 +270,7 @@ fun App() {
         ),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { submit(text) }),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().focusRequester(focus)
       )
       Spacer(Modifier.height(10.dp))
       Box(
@@ -284,7 +304,21 @@ fun App() {
       }
       error?.let {
         Spacer(Modifier.height(12.dp))
-        Text(it, color = Accent, fontSize = 13.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(it, color = Accent, fontSize = 13.sp, modifier = Modifier.weight(1f))
+          Spacer(Modifier.width(10.dp))
+          Text(
+            "جرّب تاني",
+            color = Accent,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+              .clip(RoundedCornerShape(10.dp))
+              .background(Soft)
+              .clickable(enabled = !busy) { submit(lastQuery) }
+              .padding(horizontal = 12.dp, vertical = 8.dp)
+          )
+        }
       }
 
       seed?.let { s ->
