@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.melodia.net.Deezer
+import com.melodia.net.Query
 import com.melodia.net.Similar
 import com.melodia.net.Track
 import kotlinx.coroutines.Dispatchers
@@ -190,8 +191,19 @@ fun App() {
     scope.launch {
       val found = withContext(Dispatchers.IO) {
         runCatching {
-          val query = if (Deezer.looksLikeLink(typed)) (Deezer.titleFromLink(typed) ?: typed) else typed
-          Deezer.search(query, 25)
+          if (Deezer.looksLikeLink(typed)) {
+            Deezer.search(Deezer.titleFromLink(typed) ?: typed, 25)
+          } else {
+            // Try every spelling worth trying: cleaned, Arabic-normalised, Cyrillic and Arabic
+            // read in Latin letters, artist-only, title-only. First hit wins.
+            var hits: List<Track> = emptyList()
+            for (q in Query.variants(typed)) {
+              val got = Deezer.search(q, 25)
+              android.util.Log.i("Melodia", "query tried: " + q + " -> " + got.size)
+              if (got.isNotEmpty()) { hits = got; break }
+            }
+            hits
+          }
         }
       }
       if (found.isFailure) {
