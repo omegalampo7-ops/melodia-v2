@@ -11,12 +11,14 @@ data class Ask(
   val kind: Kind,
   val text: String = "",
   val fingerprint: String? = null,
-  val durationSeconds: Int = 0
+  val durationSeconds: Int = 0,
+  /** Display name of a picked file, read on the phone. Used only when the file carries no tags. */
+  val fileName: String? = null
 ) {
   enum class Kind { LINK, TEXT, AUDIO }
   /** Cache and de-duplication key: the same ask must not be sent twice. */
   fun key(): String = when (kind) {
-    Kind.AUDIO -> "audio:" + (fingerprint ?: "").hashCode() + ":" + durationSeconds
+    Kind.AUDIO -> "audio:" + (fingerprint ?: fileName ?: "").hashCode() + ":" + durationSeconds
     Kind.LINK -> "link:" + text.trim().lowercase()
     Kind.TEXT -> "text:" + text.trim().lowercase()
   }

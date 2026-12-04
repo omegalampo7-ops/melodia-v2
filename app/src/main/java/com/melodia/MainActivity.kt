@@ -129,13 +129,18 @@ fun readTags(ctx: android.content.Context, uri: android.net.Uri): Pair<String, S
   } catch (e: Throwable) {
     android.util.Log.e("Melodia", "tag read failed: " + e, e)
   }
-  if (title.isBlank()) {
-    // No tags: fall back to the file name, and say so on screen rather than pretend.
-    val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.').orEmpty()
-    title = name.replace('_', ' ').replace('-', ' ').trim()
-  }
+  // No guess from the file name here: the recognition step reads the name properly and refuses
+  // names like "track01", which used to be searched as if they were a song.
   return title to artist
 }
+
+/** The picked file's display name, as the phone shows it. Never leaves the device. */
+fun fileNameOf(ctx: android.content.Context, uri: android.net.Uri): String? = runCatching {
+  ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+    val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+    if (i >= 0 && c.moveToFirst()) c.getString(i) else null
+  } ?: uri.lastPathSegment?.substringAfterLast('/')
+}.getOrNull()
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -269,23 +274,30 @@ fun App() {
         val title = tags.first
         val artist = tags.second
         if (title.isBlank()) {
-          // No usable tag: ask AcoustID what the fingerprint is. Only the fingerprint and its
-          // duration leave the phone, never the audio and never the file name.
-          if (fp == null) {
-            error = "الملف ده مش قادر أقراه. جرّب ملف تاني أو اكتب الاسم فوق."
-            return@launch
-          }
-          stage = "بدوّر على البصمة…"
-          val hit = withContext(Dispatchers.IO) { Fingerprint.lookup(fp.first, fp.second) }
+          // No tags: identify from what is already on the phone - the file's own name - and then
+          // from the free catalogues. Nothing here needs an account, a key or a sign-up.
+          stage = "بدوّر على اسم الأغنية…"
+          val ask = com.melodia.net.Ask(
+            com.melodia.net.Ask.Kind.AUDIO,
+            fingerprint = fp?.first,
+            durationSeconds = fp?.second ?: 0,
+            fileName = fileNameOf(ctx, uri)
+          )
+          val out = withContext(Dispatchers.IO) { com.melodia.net.Recognition.orchestrator().identify(ask) }
           stage = ""
+          android.util.Log.i("Melodia", "identify file tried=" + out.tried + " timedOut=" + out.timedOut +
+            " failed=" + out.failed + " hit=" + (out.hit?.artist ?: "-") + " / " + (out.hit?.title ?: "-"))
+          val hit = out.hit
           if (hit == null) {
-            error = if (com.melodia.BuildConfig.ACOUSTID_KEY.isBlank())
-              "الملف مفيهوش اسم أغنية، والتعرف بالبصمة مش مفعّل في النسخة دي. اكتب الاسم فوق وجرّب."
-            else "الملف مفيهوش اسم أغنية، والبصمة مالقيتش حاجة. اكتب الاسم فوق وجرّب."
+            error = when {
+              out.timedOut.isNotEmpty() -> "النت اتأخر. جرّب تاني بعد شوية، أو اكتب اسم الأغنية فوق."
+              out.failed.isNotEmpty() -> "التعرّف وقع دلوقتي. اكتب اسم الأغنية فوق وجرّب."
+              else -> "الملف مفيهوش اسم أغنية، واسم الملف مش واضح. اكتب الاسم فوق وجرّب."
+            }
             return@launch
           }
-          note = "من البصمة: " + hit.first + " - " + hit.second
-          text = listOf(hit.first, hit.second).filter { it.isNotBlank() }.joinToString(" ")
+          note = "من الملف: " + listOf(hit.artist, hit.title).filter { it.isNotBlank() }.joinToString(" - ")
+          text = listOf(hit.artist, hit.title).filter { it.isNotBlank() }.joinToString(" ")
           submit(text)
           return@launch
         }
