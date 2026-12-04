@@ -79,9 +79,24 @@ object Player {
           .build()
       )
       p.setDataSource(url)
-      p.setOnPreparedListener { it.start() }
-      p.setOnCompletionListener { stop() }
-      p.setOnErrorListener { _, _, _ -> stop(); true }
+      p.setOnPreparedListener { player ->
+        android.util.Log.i("Melodia", "play prepared, duration=" + player.duration)
+        player.start()
+        // Proof that sound is actually moving, not just that a player exists.
+        Thread {
+          var n = 0
+          while (n < 15 && playing == url) {
+            runCatching { android.util.Log.i("Melodia", "pos " + player.currentPosition) }
+            n++
+            try { Thread.sleep(2000) } catch (e: InterruptedException) { break }
+          }
+        }.start()
+      }
+      p.setOnCompletionListener { android.util.Log.i("Melodia", "play completed"); stop() }
+      p.setOnErrorListener { _, what, extra ->
+        android.util.Log.e("Melodia", "play error what=" + what + " extra=" + extra + " url=" + url)
+        stop(); true
+      }
       p.prepareAsync()
       mp = p
       playing = url
@@ -93,6 +108,27 @@ object Player {
     mp = null
     playing = null
   }
+}
+
+/** Reads title and artist tags from a picked audio file. No audio is uploaded and none is shown as a result. */
+fun readTags(ctx: android.content.Context, uri: android.net.Uri): Pair<String, String> {
+  var title = ""
+  var artist = ""
+  try {
+    val r = android.media.MediaMetadataRetriever()
+    r.setDataSource(ctx, uri)
+    title = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim().orEmpty()
+    artist = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim().orEmpty()
+    r.release()
+  } catch (e: Throwable) {
+    android.util.Log.e("Melodia", "tag read failed: " + e, e)
+  }
+  if (title.isBlank()) {
+    // No tags: fall back to the file name, and say so on screen rather than pretend.
+    val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.').orEmpty()
+    title = name.replace('_', ' ').replace('-', ' ').trim()
+  }
+  return title to artist
 }
 
 class MainActivity : ComponentActivity() {
@@ -113,15 +149,26 @@ fun App() {
   var seed by remember { mutableStateOf<Track?>(null) }
   var results by remember { mutableStateOf<List<Track>>(emptyList()) }
   var error by remember { mutableStateOf<String?>(null) }
+  var note by remember { mutableStateOf("") }
 
-  fun run() {
-    val typed = text.trim()
-    if (typed.isEmpty() || busy) return
+  fun submit(typed: String) {
+    if (typed.isBlank() || busy) return
     busy = true
     error = null
+    stage = "بيدوّر في الكتالوج…"
+    val engine = Similar(ctx)
+    // Same query, same answer. Pinned seed, pinned list, identical order, across restarts.
+    val remembered = engine.cachedAnswer(typed)
+    if (remembered != null) {
+      seed = remembered.first
+      results = remembered.second
+      Player.toggle(remembered.first.preview)
+      stage = ""
+      busy = false
+      return
+    }
     results = emptyList()
     seed = null
-    stage = "بيدوّر في الكتالوج…"
     scope.launch {
       val found = withContext(Dispatchers.IO) {
         runCatching {
@@ -146,7 +193,7 @@ fun App() {
       Player.toggle(first.preview)
       stage = "بيحلّل الصوت…"
       val similar = runCatching {
-        Similar(ctx).find(first) { done, total ->
+        engine.find(first, queryKey = typed) { done, total ->
           scope.launch { stage = if (total > 0) "بيحلّل " + done + " من " + total else "بيحلّل الصوت…" }
         }
       }.getOrDefault(emptyList())
@@ -154,6 +201,26 @@ fun App() {
       if (similar.isEmpty()) error = "لقيتها، بس مفيش نتايج اتقارنت. جرّب تاني بعد شوية."
       stage = ""
       busy = false
+    }
+  }
+
+  val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+  ) { uri ->
+    if (uri != null && !busy) {
+      note = ""
+      scope.launch {
+        val tags = withContext(Dispatchers.IO) { readTags(ctx, uri) }
+        val title = tags.first
+        val artist = tags.second
+        if (title.isBlank()) {
+          error = "الملف ده مفيهوش اسم أغنية. اكتب الاسم فوق وجرّب."
+          return@launch
+        }
+        note = if (artist.isBlank()) "من الملف: " + title else "من الملف: " + artist + " - " + title
+        text = if (artist.isBlank()) title else artist + " " + title
+        submit(text)
+      }
     }
   }
 
@@ -182,7 +249,7 @@ fun App() {
           unfocusedTextColor = Ink
         ),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { run() }),
+        keyboardActions = KeyboardActions(onSearch = { submit(text) }),
         modifier = Modifier.fillMaxWidth()
       )
       Spacer(Modifier.height(10.dp))
@@ -192,10 +259,23 @@ fun App() {
           .height(50.dp)
           .clip(RoundedCornerShape(14.dp))
           .background(if (busy) Soft else Accent)
-          .clickable(enabled = !busy) { run() },
+          .clickable(enabled = !busy) { submit(text) },
         contentAlignment = Alignment.Center
       ) {
         Text(if (busy) "شغّال…" else "دوّر", color = if (busy) Muted else Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+      }
+
+      Spacer(Modifier.height(10.dp))
+      Box(
+        Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(12.dp)).background(Soft)
+          .clickable(enabled = !busy) { picker.launch(arrayOf("audio/*")) },
+        contentAlignment = Alignment.Center
+      ) {
+        Text("أو اختار ملف صوتي من تليفونك", color = Ink, fontSize = 14.sp)
+      }
+      if (note.isNotEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        Text(note, color = Muted, fontSize = 12.sp)
       }
 
       if (stage.isNotEmpty()) {

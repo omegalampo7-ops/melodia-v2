@@ -68,7 +68,11 @@ object Deezer {
           cover = album?.optString("cover_medium")?.ifBlank { null }
             ?: album?.optString("cover_big")?.ifBlank { null },
           preview = preview,
-          link = o.optString("link").ifBlank { null },
+          // Some catalogue endpoints omit the link field; the track page is canonical and known.
+          link = o.optString("link").ifBlank {
+            val tid = o.optLong("id", 0)
+            if (tid > 0) "https://www.deezer.com/track/" + tid else null
+          },
           bpm = o.optDouble("bpm", 0.0).takeIf { it > 0 },
           rank = o.optInt("rank", 0)
         )

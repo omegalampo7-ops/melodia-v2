@@ -12,6 +12,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 /**
@@ -31,6 +33,51 @@ class Similar(private val ctx: Context) {
       .trim()
 
   private fun previewFile(t: Track) = File(ctx.cacheDir, "m_" + t.id + ".bin")
+
+  private fun cacheFile(q: String): File {
+    val safe = q.lowercase().replace(Regex("[^a-z0-9]+"), "_").take(60)
+    return File(ctx.cacheDir, "answer_" + safe + ".json")
+  }
+
+  /** A finished answer for this exact query, so a repeat search returns the identical list. */
+  fun cachedAnswer(q: String): Pair<Track, List<Track>>? = try {
+    val f = cacheFile(q)
+    if (!f.exists()) null else {
+      val o = JSONObject(f.readText())
+      val seed = track(o.getJSONObject("seed"))
+      val arr = o.getJSONArray("list")
+      val list = (0 until arr.length()).map { track(arr.getJSONObject(it)) }
+      seed to list
+    }
+  } catch (e: Throwable) {
+    Log.e("Melodia", "answer cache read failed for '" + q + "': " + e, e)
+    null
+  }
+
+  private fun saveAnswer(q: String, seed: Track, list: List<Track>) {
+    try {
+      val arr = JSONArray()
+      for (t in list) arr.put(json(t))
+      val o = JSONObject().put("seed", json(seed)).put("list", arr)
+      cacheFile(q).writeText(o.toString())
+    } catch (e: Throwable) {
+      Log.e("Melodia", "answer cache write failed for '" + q + "': " + e, e)
+    }
+  }
+
+  private fun json(t: Track) = JSONObject()
+    .put("id", t.id).put("title", t.title).put("artist", t.artist)
+    .put("cover", t.cover ?: JSONObject.NULL).put("preview", t.preview ?: JSONObject.NULL)
+    .put("link", t.link ?: JSONObject.NULL)
+
+  private fun track(o: JSONObject) = Track(
+    id = o.optLong("id", 0),
+    title = o.optString("title"),
+    artist = o.optString("artist"),
+    cover = if (o.isNull("cover")) null else o.optString("cover"),
+    preview = if (o.isNull("preview")) null else o.optString("preview"),
+    link = if (o.isNull("link")) null else o.optString("link")
+  )
 
   fun analyse(t: Track, maxSeconds: Int = 20): TrackFeatures? {
     val url = t.preview ?: return null
@@ -62,8 +109,9 @@ class Similar(private val ctx: Context) {
       .filter { it.preview != null && it.title.isNotBlank() && it.artist.isNotBlank() }
       .filter { it.id != seed.id }
       .filter { val n = normTitle(it.title); n.isNotEmpty() && n != seedTitle && !n.contains(seedTitle) }
+      .distinctBy { it.id }
       .distinctBy { key(it) }
-      .sortedByDescending { it.rank }
+      .sortedWith(compareByDescending<Track> { it.rank }.thenBy { it.id })
     Log.i("Melodia", "pool for '" + seed.title + "': artistId=" + artistId + " raw=" + raw.size + " usable=" + cleaned.size)
     poolCache[cacheKey] = cleaned
     return cleaned
@@ -71,9 +119,16 @@ class Similar(private val ctx: Context) {
 
   suspend fun find(
     seed: Track,
+    queryKey: String = "",
     maxAnalyse: Int = 18,
     onProgress: (Int, Int) -> Unit = { _, _ -> }
   ): List<Track> {
+    if (queryKey.isNotBlank()) {
+      cachedAnswer(queryKey)?.let { (savedSeed, savedList) ->
+        Log.i("Melodia", "answer from cache for '" + queryKey + "': " + savedList.size + " rows")
+        return savedList
+      }
+    }
     val q = withContext(Dispatchers.IO) { analyse(seed) } ?: return emptyList()
     val candidates = withContext(Dispatchers.IO) { pool(seed).take(maxAnalyse) }
     if (candidates.isEmpty()) return emptyList()
@@ -90,7 +145,14 @@ class Similar(private val ctx: Context) {
         }
       }
     }
-    return scored.sortedByDescending { it.second }.map { it.first }.take(8)
+    val ordered = scored
+      .sortedWith(compareByDescending<Pair<Track, Double>> { it.second }.thenBy { it.first.id })
+      .map { it.first }
+      .take(8)
+    if (queryKey.isNotBlank() && ordered.isNotEmpty()) {
+      withContext(Dispatchers.IO) { saveAnswer(queryKey, seed, ordered) }
+    }
+    return ordered
   }
 
   private fun similarity(a: TrackFeatures, b: TrackFeatures): Double {
