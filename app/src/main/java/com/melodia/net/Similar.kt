@@ -6,7 +6,6 @@ import android.util.Log
 import com.melodia.audio.Decoder
 import com.melodia.dsp.Analyzer
 import com.melodia.dsp.TrackFeatures
-import com.melodia.dsp.cosine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -22,6 +21,9 @@ import java.io.File
  * Nothing about the phone's files is involved; every byte comes from the catalogue.
  */
 class Similar(private val ctx: Context) {
+
+  /** How many candidate previews one search may analyse. Each one is downloaded once and cached. */
+  private val maxAnalyse = 12
 
   private fun key(t: Track) = t.artist.lowercase().trim() + "|" + t.title.lowercase().trim()
 
@@ -93,67 +95,6 @@ class Similar(private val ctx: Context) {
   }
 
   /**
-   * The candidate pool: the seed artist's radio plus the top tracks of its related artists.
-   * Pinned per seed for the session, so the same seed gives the same list every time.
-   */
-  private fun pool(seed: Track): List<Track> {
-    val cacheKey = key(seed)
-    poolCache[cacheKey]?.let { return it }
-    val artistId = Deezer.artistIdOfTrack(seed.id).takeIf { it > 0 } ?: Deezer.artistIdByName(seed.artist)
-    if (artistId <= 0) return emptyList()
-    val raw = ArrayList<Track>()
-    raw += Deezer.radio(artistId, 40)
-    for (rid in Deezer.relatedArtistIds(artistId, 10)) raw += Deezer.artistTop(rid, 6)
-    val seedTitle = normTitle(seed.title)
-    val cleaned = raw
-      .filter { it.preview != null && it.title.isNotBlank() && it.artist.isNotBlank() }
-      .filter { it.id != seed.id }
-      .filter { val n = normTitle(it.title); n.isNotEmpty() && n != seedTitle && !n.contains(seedTitle) }
-      .distinctBy { it.id }
-      .distinctBy { key(it) }
-      .sortedWith(compareByDescending<Track> { it.rank }.thenBy { it.id })
-    Log.i("Melodia", "pool for '" + seed.title + "': artistId=" + artistId + " raw=" + raw.size + " usable=" + cleaned.size)
-    poolCache[cacheKey] = cleaned
-    return cleaned
-  }
-
-  suspend fun find(
-    seed: Track,
-    queryKey: String = "",
-    maxAnalyse: Int = 18,
-    onProgress: (Int, Int) -> Unit = { _, _ -> }
-  ): List<Track> {
-    if (queryKey.isNotBlank()) {
-      cachedAnswer(queryKey)?.let { (savedSeed, savedList) ->
-        Log.i("Melodia", "answer from cache for '" + queryKey + "': " + savedList.size + " rows")
-        return savedList
-      }
-    }
-    // Metadata only: a search never downloads audio. The list is built from the catalogue's own
-    // relationships (artist radio, related artists, artist tops) and the fields that come with them.
-    val candidates = withContext(Dispatchers.IO) { pool(seed) }
-    if (candidates.isEmpty()) return emptyList()
-    onProgress(candidates.size, candidates.size)
-    val seedArtist = seed.artist.lowercase().trim()
-    val scored = candidates.mapIndexed { idx, t ->
-      val sameArtist = if (t.artist.lowercase().trim() == seedArtist) 1.0 else 0.0
-      // Earlier in the radio/related ordering means closer to the seed in the catalogue's own terms.
-      val position = 1.0 - (idx.toDouble() / candidates.size.coerceAtLeast(1).toDouble())
-      val popularity = (t.rank / 1_000_000.0).coerceIn(0.0, 1.0)
-      Triple(t, 0.55 * position + 0.30 * sameArtist + 0.15 * popularity, idx)
-    }
-    val ordered = scored
-      .sortedWith(compareByDescending<Triple<Track, Double, Int>> { it.second }.thenBy { it.first.id })
-      .map { it.first }
-      .take(8)
-    Log.i("Melodia", "metadata list for '" + seed.title + "': pool=" + candidates.size + " rows=" + ordered.size)
-    if (queryKey.isNotBlank() && ordered.isNotEmpty()) {
-      withContext(Dispatchers.IO) { saveAnswer(queryKey, seed, ordered) }
-    }
-    return ordered
-  }
-
-  /**
    * When the track itself is not in the catalogue: land on the artist if the artist resolves,
    * then on the artists that come back for the title. Never a dead end, and never a download:
    * this is the same metadata the normal path uses.
@@ -187,21 +128,6 @@ class Similar(private val ctx: Context) {
     }
     Log.i("Melodia", "fallback found nothing for '" + rawName + "'")
     null
-  }
-
-  private fun similarity(a: TrackFeatures, b: TrackFeatures): Double {
-    val timbre = cosine(a.mfccMean, b.mfccMean)
-    val harmony = cosine(a.chroma, b.chroma)
-    val tempo = if (a.bpm > 0 && b.bpm > 0) {
-      var d = Math.abs(a.bpm - b.bpm)
-      if (d > 60) d = Math.abs(120.0 - d)
-      (1.0 - d / 60.0).coerceIn(0.0, 1.0)
-    } else 0.5
-    return 0.55 * timbre + 0.30 * harmony + 0.15 * tempo
-  }
-
-  companion object {
-    private val poolCache = HashMap<String, List<Track>>()
   }
 
   data class Row(val track: Track, val percent: Int?, val reason: String)
@@ -266,8 +192,7 @@ class Similar(private val ctx: Context) {
       artistName = h.first.name
       conf = h.second
       seed = top.first()
-      // His own albums before the radio, so the third and fourth rows are his songs and not strangers.
-      pool = top + Deezer.artistAlbumTracks(h.first.id, 3, 25) + around
+      pool = around
       Log.i("Melodia", "artist path '" + query + "': " + artistName + " sim=" + conf + " top=" + top.size)
       break
     }
@@ -303,7 +228,7 @@ class Similar(private val ctx: Context) {
         artistName = pick.first.artist
         conf = pick.second
         seed = pick.first
-        pool = top + Deezer.artistAlbumTracks(aid, 3, 25) + around
+        pool = around
         Log.i("Melodia", "track path '" + query + "': " + artistName + " sim=" + conf + " top=" + top.size + " pool=" + around.size)
         break
       }
@@ -313,27 +238,43 @@ class Similar(private val ctx: Context) {
       Log.i("Melodia", "no match for '" + query + "': every candidate was empty")
       return@withContext null
     }
+    // Candidates are chosen for spread, before anything is analysed: at most two per artist, so
+    // the list that gets scored is not one artist's back catalogue. Nothing about the artist is
+    // used to score them; it only decides who gets analysed.
     val seen = HashSet<Long>().apply { add(sd.id) }
-    val seedFact = Deezer.facts(sd)
-    val seedAlbum = 0L
-    val rows = ArrayList<Row>()
+    val picked = ArrayList<Track>()
+    val perArtist = HashMap<String, Int>()
     for (t in pool) {
       if (t.id == sd.id || !seen.add(t.id)) continue
-      if (t.title.isBlank() || t.artist.isBlank()) continue
-      val f = Deezer.facts(t)
-      val p = Percent.of(Deezer.artistIdOfTrack(sd.id), seedAlbum, seedFact, Deezer.artistIdOfTrack(t.id), 0L, f)
-      rows.add(Row(t, p.percent, p.reason))
-      if (rows.size >= 8) break
+      if (t.title.isBlank() || t.artist.isBlank() || t.preview.isNullOrBlank()) continue
+      val a = t.artist.lowercase().trim()
+      if ((perArtist[a] ?: 0) >= 2) continue
+      perArtist[a] = (perArtist[a] ?: 0) + 1
+      picked.add(t)
+      if (picked.size >= maxAnalyse) break
+    }
+    if (picked.isEmpty()) {
+      Log.i("Melodia", "nothing to analyse for '" + query + "': pool=" + pool.size)
+      return@withContext null
+    }
+    val seedF = analyse(sd)
+    if (seedF == null) {
+      Log.i("Melodia", "seed preview could not be analysed for '" + query + "'")
+      return@withContext null
+    }
+    val rows = coroutineScope {
+      picked.map { t ->
+        async {
+          val f = analyse(t) ?: return@async null
+          val p = AudioScore.of(seedF, f)
+          if (p.percent == null) null else Row(t, p.percent, p.reason)
+        }
+      }.awaitAll().filterNotNull()
     }
     if (rows.isEmpty()) return@withContext null
-    // A row with no percentage is a row nothing real links to the seed: never shown.
-    // Below 25% a row is the same genre and nothing else, which reads as filler, so it goes too,
-    // but only while four rows survive the cut. Fewer than four reads as a broken screen even when
-    // every row is right, so in that case the best four are kept instead of the floor.
-    val scored = rows.sortedWith(compareByDescending<Row> { it.percent ?: -1 })
-    val numbered = scored.filter { it.percent != null }
-    val floored = numbered.filter { (it.percent ?: 0) >= 25 }
-    val ordered = if (floored.size >= 4) floored else numbered.take(4)
+    // The ranking and the display rules live in Display.rows, so the list on screen is the same
+    // one the table test prints.
+    val ordered = Display.rows(rows)
     val ans = Answer(artistName, conf, sd, ordered)
     saveAnswer2(query, ans)
     ans
