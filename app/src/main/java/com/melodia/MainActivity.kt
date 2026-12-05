@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.melodia.net.Catalog
 import com.melodia.net.Deezer
 import com.melodia.net.Fingerprint
 import com.melodia.net.Query
@@ -128,13 +129,18 @@ fun readTags(ctx: android.content.Context, uri: android.net.Uri): Pair<String, S
   } catch (e: Throwable) {
     android.util.Log.e("Melodia", "tag read failed: " + e, e)
   }
-  if (title.isBlank()) {
-    // No tags: fall back to the file name, and say so on screen rather than pretend.
-    val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.').orEmpty()
-    title = name.replace('_', ' ').replace('-', ' ').trim()
-  }
+  // No guess from the file name here: the recognition step reads the name properly and refuses
+  // names like "track01", which used to be searched as if they were a song.
   return title to artist
 }
+
+/** The picked file's display name, as the phone shows it. Never leaves the device. */
+fun fileNameOf(ctx: android.content.Context, uri: android.net.Uri): String? = runCatching {
+  ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+    val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+    if (i >= 0 && c.moveToFirst()) c.getString(i) else null
+  } ?: uri.lastPathSegment?.substringAfterLast('/')
+}.getOrNull()
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -172,8 +178,26 @@ fun App() {
     if (!q.isNullOrBlank()) pendingQuery = q
   }
 
-  fun submit(typed: String) {
+  fun submit(typed: String, retried: Boolean = false) {
     if (typed.isBlank() || busy) return
+    // A pasted link is not a search phrase. Resolve it to artist and title first, through the
+    // platform's public metadata only: no audio is downloaded for any platform.
+    if (Catalog.isLink(typed)) {
+      busy = true; error = null; stage = "بفتح اللينك…"
+      scope.launch {
+        val s = withContext(Dispatchers.IO) { runCatching { Catalog.resolve(typed) }.getOrNull() }
+        busy = false; stage = ""
+        if (s == null) {
+          error = "اللينك ده مش قادر أقراه. جرّب لينك يوتيوب أو ساوندكلاود، أو اكتب اسم الأغنية."
+          return@launch
+        }
+        val q = listOf(s.artist, s.title).filter { it.isNotBlank() }.joinToString(" ")
+        note = if (s.artist.isBlank()) "من اللينك: " + s.title else "من اللينك: " + s.artist + " - " + s.title
+        text = q
+        submit(q)
+      }
+      return
+    }
     lastQuery = typed
     busy = true
     error = null
@@ -204,12 +228,29 @@ fun App() {
       }
       if (answer == null) {
         logNet("nomatch")
+        busy = false
+        stage = ""
+        // The catalogue could not place the phrase. Ask the free keyless catalogues once, and only
+        // then re-run the same search with the name they give. A search that answered never comes
+        // here, so the rows and their order are exactly what they were.
+        val guessed = if (retried) null else withContext(Dispatchers.IO) {
+          runCatching {
+            com.melodia.net.Recognition.orchestrator().identify(
+              com.melodia.net.Ask(com.melodia.net.Ask.Kind.TEXT, text = typed)
+            )
+          }.getOrNull()
+        }?.hit
+        val again = com.melodia.net.Retry.query(typed, answerFound = false, guessed = guessed)
+        if (again != null) {
+          note = "قربت منه: " + again
+          text = again
+          submit(again, retried = true)
+          return@launch
+        }
         results = emptyList()
         rowFacts = emptyMap()
         settled = ""
         error = "مفيش نتايج للبحث ده. لو معاك لينك الأغنية، الصقه وهنجيب اللي قريب منها."
-        stage = ""
-        busy = false
         return@launch
       }
       seed = answer.seed
@@ -250,7 +291,31 @@ fun App() {
         val title = tags.first
         val artist = tags.second
         if (title.isBlank()) {
-          error = "الملف ده مفيهوش اسم أغنية. اكتب الاسم فوق وجرّب."
+          // No tags: identify from what is already on the phone - the file's own name - and then
+          // from the free catalogues. Nothing here needs an account, a key or a sign-up.
+          stage = "بدوّر على اسم الأغنية…"
+          val ask = com.melodia.net.Ask(
+            com.melodia.net.Ask.Kind.AUDIO,
+            fingerprint = fp?.first,
+            durationSeconds = fp?.second ?: 0,
+            fileName = fileNameOf(ctx, uri)
+          )
+          val out = withContext(Dispatchers.IO) { com.melodia.net.Recognition.orchestrator().identify(ask) }
+          stage = ""
+          android.util.Log.i("Melodia", "identify file tried=" + out.tried + " timedOut=" + out.timedOut +
+            " failed=" + out.failed + " hit=" + (out.hit?.artist ?: "-") + " / " + (out.hit?.title ?: "-"))
+          val hit = out.hit
+          if (hit == null) {
+            error = when {
+              out.timedOut.isNotEmpty() -> "النت اتأخر. جرّب تاني بعد شوية، أو اكتب اسم الأغنية فوق."
+              out.failed.isNotEmpty() -> "التعرّف وقع دلوقتي. اكتب اسم الأغنية فوق وجرّب."
+              else -> "الملف مفيهوش اسم أغنية، واسم الملف مش واضح. اكتب الاسم فوق وجرّب."
+            }
+            return@launch
+          }
+          note = "من الملف: " + listOf(hit.artist, hit.title).filter { it.isNotBlank() }.joinToString(" - ")
+          text = listOf(hit.artist, hit.title).filter { it.isNotBlank() }.joinToString(" ")
+          submit(text)
           return@launch
         }
         note = if (artist.isBlank()) "من الملف: " + title else "من الملف: " + artist + " - " + title
