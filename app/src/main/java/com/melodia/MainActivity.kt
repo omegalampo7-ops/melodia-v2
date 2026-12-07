@@ -170,10 +170,8 @@ fun App() {
   var rowFacts by remember { mutableStateOf<Map<Long, Pair<Int?, String>>>(emptyMap()) }
   var pendingQuery by remember { mutableStateOf<String?>(null) }
   val focus = remember { FocusRequester() }
-  val keyboard = LocalSoftwareKeyboardController.current
-  // Open straight into the field with the keyboard up, so there is nothing to hunt for.
+  // The keyboard stays down until the field is touched: it used to open by itself on launch.
   LaunchedEffect(Unit) {
-    runCatching { focus.requestFocus(); keyboard?.show() }
     val q = (ctx as? android.app.Activity)?.intent?.getStringExtra("q")
     if (!q.isNullOrBlank()) pendingQuery = q
   }

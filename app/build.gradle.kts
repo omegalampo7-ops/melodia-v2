@@ -9,8 +9,8 @@ android {
     applicationId = "com.melodia.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 37
-    versionName = "2.6"
+    versionCode = 38
+    versionName = "2.7"
   }
   signingConfigs {
     create("debugConfig") {
